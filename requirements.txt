@@ -1,1 +1,4 @@
 cryptography>=42.0.0
+
+# Optional: only needed for `get --copy` clipboard support
+pyperclip>=1.8.0

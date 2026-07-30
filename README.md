@@ -1,21 +1,31 @@
 # HackDev-Vault
 
-Encrypted CLI password manager using AES-256-GCM and PBKDF2 key derivation.
+[![Test](https://github.com/raghubirrajmahato15/HackDev-Vault/actions/workflows/test.yml/badge.svg)](https://github.com/raghubirrajmahato15/HackDev-Vault/actions/workflows/test.yml)
 
-HackDev-Vault is a lightweight, dependency-minimal command-line password
-manager. All entries are stored in a single local JSON file, encrypted as one
-unit with AES-256-GCM. The encryption key is never stored — it is derived
-fresh from your master password and a random per-vault salt every time the
-vault is unlocked, using PBKDF2-HMAC-SHA256 with a high iteration count. This
-is part of the [HackDev](https://github.com/raghubirrajmahato15) cybersecurity
-toolkit.
+Encrypted CLI password manager using AES-256-GCM and PBKDF2 key derivation. Part of the **HackDev**
+cybersecurity toolkit.
+
+All entries are stored in a local JSON file, encrypted as one unit with AES-256-GCM. The encryption
+key is never stored — it is derived fresh from your master password and a random per-vault salt
+every time the vault is unlocked, using PBKDF2-HMAC-SHA256 with a high iteration count.
 
 ## Features
 
-- AES-256-GCM authenticated encryption (confidentiality + tamper detection)
-- PBKDF2-HMAC-SHA256 key derivation with 480,000 iterations
-- Single encrypted vault file, default `~/.hackdev/vault.enc`, path overridable
-- `init`, `add`, `get`, `list`, `delete` subcommands for vault management
+- AES-256-GCM authenticated encryption; PBKDF2-HMAC-SHA256 key derivation (480,000 iterations)
+- **Multiple named vault profiles** (`--profile work`, `--profile personal`, ...), each with its own
+  independent master password and file under `~/.hackdev/vaults/`
+- **TOTP (2FA) code generation**: `add --totp-secret` stores a base32 TOTP secret alongside an
+  entry; `totp <name>` derives and prints the current 6-digit code and seconds remaining, using an
+  RFC 6238 implementation built directly on `hmac`/`hashlib` (verified against the official RFC 6238
+  test vectors — no extra dependency beyond what the vault already needs)
+- **Password-strength warning on `add`/`generate`**: a lightweight entropy + common-password check
+  warns (never blocks) if the value you're storing looks weak
+- **Clipboard integration**: `get --copy` copies the password instead of printing it, and
+  auto-clears the clipboard after `--clear-after` seconds (default 20) — but only if the clipboard
+  still holds that exact value, so it won't stomp on something else you copied in the meantime
+- **Encrypted export/import**: `export --out backup.enc` re-encrypts your vault into a portable
+  single-file backup (with a version marker); `import --in backup.enc` restores it, refusing to
+  silently overwrite same-named entries unless `--overwrite` is passed
 - Built-in cryptographically secure password generator (`secrets` module)
 - Master password prompts hidden via `getpass` — never passed as CLI args
 - Clean error handling for wrong master password / corrupted vault
@@ -26,73 +36,108 @@ toolkit.
 ```bash
 git clone https://github.com/raghubirrajmahato15/HackDev-Vault.git
 cd HackDev-Vault
-python -m venv .venv
-source .venv/bin/activate    # On Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-Requires Python 3.10+.
+Requires Python 3.10+ and `cryptography`. `pyperclip` is only needed for `get --copy`.
 
 ## Usage examples
 
 ```bash
-# Create a new vault (prompts for a master password twice)
+# Create a new vault (default profile)
 python vault.py init
 
-# Add an entry, typing the secret value interactively
-python vault.py add github --username raghubirrajmahato15 --notes "personal account"
+# Create a separate profile with its own master password
+python vault.py --profile work init
 
-# Add an entry with an auto-generated 24-character password (no symbols)
-python vault.py add aws-root --username admin --generate --length 24 --no-symbols
+# Add an entry, with a TOTP secret for 2FA codes
+python vault.py add github --username raghubirrajmahato15 --totp-secret JBSWY3DPEHPK3PXP
 
-# Retrieve an entry (prints username/password/notes/created date to stdout)
+# Add an entry with an auto-generated password (warns if it's still weak)
+python vault.py add aws-root --username admin --generate --length 24
+
+# Retrieve an entry (prints to stdout)
 python vault.py get github
 
-# List all entry names and their creation dates (no secrets shown)
-python vault.py list
+# Copy the password to the clipboard instead, auto-clearing after 30s
+python vault.py get github --copy --clear-after 30
+
+# Get the current TOTP code
+python vault.py totp github
+
+# List entries in the 'work' profile
+python vault.py --profile work list
 
 # Delete an entry
 python vault.py delete aws-root
 
-# Generate a standalone password without touching the vault
-python vault.py generate --length 16
+# Export the default profile to a portable encrypted backup
+python vault.py export --out my-vault-backup.enc
 
-# Use a custom vault location
-python vault.py --vault-path /path/to/my_vault.enc init
+# Import it into another profile, overwriting name conflicts
+python vault.py --profile new-machine import --in my-vault-backup.enc --overwrite
+
+# Generate a standalone password without touching any vault
+python vault.py generate --length 16
 ```
 
 ## CLI reference
 
-| Command | Arguments / Flags | Description |
+| Command | Key flags | Description |
 |---|---|---|
-| (global) | `--vault-path PATH` | Path to the vault file (default: `~/.hackdev/vault.enc`) |
+| (global) | `--profile NAME` (default `default`) | Select a named vault profile |
+| (global) | `--vault-path PATH` | Explicit vault file, overriding `--profile` |
 | (global) | `-v, --verbose` | Enable debug-level logging |
 | `init` | `--force` | Create a new vault; `--force` overwrites an existing one |
-| `add` | `name`, `--username`, `--notes`, `--generate`, `--length N` (default 20), `--no-symbols` | Add an entry; prompts for the secret unless `--generate` is set |
-| `get` | `name` | Print a single entry's fields to stdout |
+| `add` | `name`, `--username`, `--notes`, `--totp-secret`, `--generate`, `--length N`, `--no-symbols` | Add an entry; warns if the password looks weak |
+| `get` | `name`, `--copy`, `--clear-after N` | Print an entry, or copy its password to the clipboard |
 | `list` | — | Print entry names and creation dates only |
-| `delete` | `name` | Remove an entry from the vault |
-| `generate` | `--length N` (default 20), `--no-symbols` | Print a standalone generated password |
+| `delete` | `name` | Remove an entry |
+| `totp` | `name` | Print the current TOTP code + seconds remaining |
+| `generate` | `--length N`, `--no-symbols` | Print a standalone generated password |
+| `export` | `--out PATH` | Export the vault to a portable encrypted backup |
+| `import` | `--in PATH`, `--overwrite` | Import entries from a backup, with conflict detection |
+
+## Project layout
+
+```
+vault.py                    Thin CLI entrypoint
+hackdev_vault/
+  crypto.py                   PBKDF2 key derivation + AES-256-GCM encrypt/decrypt
+  vault.py                     Multi-profile paths, load/save, export/import
+  totp.py                       RFC 6238 TOTP code generation (hmac/hashlib only)
+  strength.py                    Lightweight password-strength warning
+  clipboard.py                    Copy + auto-clear
+  cli.py                            argparse wiring
+tests/                      pytest suite
+```
+
+## Testing
+
+```bash
+pip install -r requirements-dev.txt
+pytest -q
+```
+
+Covers full encrypt/decrypt round-trips, wrong-master-password producing the clean error, multi-
+profile isolation (different profiles never interfere and reject each other's passwords), TOTP
+code generation verified against three official RFC 6238 test vectors, weak-password detection,
+export/import round-trips including conflict detection and forced overwrite, and clipboard
+auto-clear behavior (mocked, no real OS clipboard needed in CI).
 
 ## Security notes
 
-- **Crypto design**: Each vault holds a random 16-byte salt and a single
-  AES-256-GCM ciphertext covering the entire entries blob (encrypt-once,
-  decrypt-once for simplicity). The AES key is derived on every unlock via
-  PBKDF2-HMAC-SHA256 with 480,000 iterations from the master password and the
-  stored salt — the derived key itself is never persisted. AES-GCM provides
-  both confidentiality and integrity: any tampering with the ciphertext causes
-  decryption to fail with an `InvalidTag` error rather than silently returning
-  corrupted data.
-- **Master password loss is unrecoverable.** There is no password reset,
-  backdoor, or recovery mechanism. If you forget your master password, the
-  vault and all entries inside it are permanently inaccessible.
-- **This is a personal-use tool, not an audited enterprise product.** It has
-  not undergone formal security review or penetration testing. It does not
-  implement features like secure memory wiping, hardware-backed key storage,
-  multi-user access control, or protection against a compromised local
-  machine (e.g., malware/keyloggers). Do not rely on it as your sole means of
-  protecting highly sensitive credentials without understanding these
-  limitations.
-- Back up your vault file (`~/.hackdev/vault.enc` by default) separately —
-  losing the file loses your data even if you remember the master password.
+- **Crypto design**: a random 16-byte salt plus a single AES-256-GCM ciphertext covering the entire
+  entries blob. The AES key is derived on every unlock via PBKDF2-HMAC-SHA256 (480,000 iterations)
+  from the master password and stored salt — never persisted itself. AES-GCM provides both
+  confidentiality and tamper detection.
+- **The export/import backup format uses the same AES-256-GCM/PBKDF2 scheme** as the live vault,
+  re-deriving a fresh key from the master password you supply at export time — a backup file is
+  exactly as strong as the master password protecting it, and carries no additional secrets beyond
+  what the live vault already has.
+- **Master password loss is unrecoverable.** There is no reset, backdoor, or recovery mechanism.
+- **This is a personal-use tool, not an audited enterprise product.** No formal security review or
+  penetration testing has been performed. It does not implement secure memory wiping, hardware-backed
+  key storage, or protection against a compromised local machine.
+- Back up your vault file(s) separately — losing the file loses your data even if you remember the
+  master password.

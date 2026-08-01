@@ -6,6 +6,8 @@ alongside its username/password/notes, still inside the same encrypted blob.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 from datetime import datetime, timezone
@@ -61,7 +63,6 @@ def load_vault_file(vault_path: Path) -> dict[str, str]:
     if not vault_path.exists():
         raise VaultNotFoundError(f"Vault not found at {vault_path}. Run 'init' to create one.")
     try:
-        import json
         with vault_path.open("r", encoding="utf-8") as fh:
             return json.load(fh)
     except (ValueError, OSError) as exc:
@@ -69,7 +70,6 @@ def load_vault_file(vault_path: Path) -> dict[str, str]:
 
 
 def save_vault_file(vault_path: Path, record: dict[str, str]) -> None:
-    import json
     vault_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = vault_path.with_suffix(vault_path.suffix + ".tmp")
     try:
@@ -103,25 +103,46 @@ def init_vault(vault_path: Path, master_password: str, force: bool = False) -> N
     save_vault_entries(vault_path, {}, master_password)
 
 
+def _entry_checksum(entries: dict[str, Any]) -> str:
+    payload = json.dumps(entries, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def make_entry(
     username: str | None,
     password: str,
     notes: str | None = None,
     totp_secret: str | None = None,
+    tags: list[str] | None = None,
+    category: str | None = None,
+    favorite: bool = False,
+    custom_fields: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    return {
+    entry = {
         "username": username,
         "password": password,
         "notes": notes,
         "totp_secret": totp_secret,
         "created": datetime.now(timezone.utc).isoformat(),
     }
+    if tags is not None:
+        entry["tags"] = list(tags)
+    if category is not None:
+        entry["category"] = category
+    entry["favorite"] = bool(favorite)
+    if custom_fields is not None:
+        entry["custom_fields"] = dict(custom_fields)
+    return entry
 
 
 def export_vault(entries: dict[str, Any], master_password: str, out_path: Path) -> None:
     """Re-encrypt the vault's entries into a portable single-file backup,
     with a version marker so future format changes can be detected."""
-    payload = {"version": BACKUP_FORMAT_VERSION, "entries": entries}
+    payload = {
+        "version": BACKUP_FORMAT_VERSION,
+        "entries": entries,
+        "checksum": _entry_checksum(entries),
+    }
     record = encrypt_blob(payload, master_password)
     save_vault_file(out_path, record)
 
@@ -146,6 +167,9 @@ def import_vault(
 
     if not isinstance(payload, dict) or "entries" not in payload:
         raise VaultError("Backup file is not a valid HackDev-Vault export.")
+
+    if payload.get("checksum") is not None and payload.get("checksum") != _entry_checksum(payload["entries"]):
+        raise VaultError("Backup file has been tampered with or is corrupted.")
 
     imported_entries = payload["entries"]
     conflicts = [name for name in imported_entries if name in existing_entries]

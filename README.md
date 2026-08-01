@@ -26,6 +26,12 @@ every time the vault is unlocked, using PBKDF2-HMAC-SHA256 with a high iteration
 - **Encrypted export/import**: `export --out backup.enc` re-encrypts your vault into a portable
   single-file backup (with a version marker); `import --in backup.enc` restores it, refusing to
   silently overwrite same-named entries unless `--overwrite` is passed
+- **Advanced entry metadata**: tag entries, mark favorites, store category information, and attach
+  arbitrary custom fields such as URLs or API references
+- **Search and editing**: use `search`, `list --query`, `list --tag`, `list --favorite`, and the new
+  `edit` command to manage entries more effectively
+- **JSON output mode**: `get --json` and `list --json` provide structured output for scripting and automation
+- **Tamper-protected backups**: exports include a checksum so corrupted or altered backups are rejected
 - Built-in cryptographically secure password generator (`secrets` module)
 - Master password prompts hidden via `getpass` — never passed as CLI args
 - Clean error handling for wrong master password / corrupted vault
@@ -53,11 +59,24 @@ python vault.py --profile work init
 # Add an entry, with a TOTP secret for 2FA codes
 python vault.py add github --username raghubirrajmahato15 --totp-secret JBSWY3DPEHPK3PXP
 
+# Add a richer entry with tags, category, favorites, and custom fields
+python vault.py add infra --username admin --password 'S3cr3t!123' --tag work --tag infra --category admin --favorite --custom-field url=https://example.com
+
 # Add an entry with an auto-generated password (warns if it's still weak)
 python vault.py add aws-root --username admin --generate --length 24
 
 # Retrieve an entry (prints to stdout)
 python vault.py get github
+
+# Retrieve an entry as JSON for scripting
+python vault.py get github --json
+
+# Search or list entries by query, tag, category, or favorite status
+python vault.py list --query github
+python vault.py search --tag work --favorite
+
+# Edit an existing entry
+python vault.py edit github --notes 'Updated account' --tag personal --remove-tag oldtag
 
 # Copy the password to the clipboard instead, auto-clearing after 30s
 python vault.py get github --copy --clear-after 30
@@ -89,9 +108,11 @@ python vault.py generate --length 16
 | (global) | `--vault-path PATH` | Explicit vault file, overriding `--profile` |
 | (global) | `-v, --verbose` | Enable debug-level logging |
 | `init` | `--force` | Create a new vault; `--force` overwrites an existing one |
-| `add` | `name`, `--username`, `--notes`, `--totp-secret`, `--generate`, `--length N`, `--no-symbols` | Add an entry; warns if the password looks weak |
-| `get` | `name`, `--copy`, `--clear-after N` | Print an entry, or copy its password to the clipboard |
-| `list` | — | Print entry names and creation dates only |
+| `add` | `name`, `--username`, `--notes`, `--totp-secret`, `--generate`, `--length N`, `--no-symbols`, `--password`, `--tag`, `--category`, `--favorite`, `--custom-field` | Add an entry; warns if the password looks weak and supports richer metadata |
+| `get` | `name`, `--copy`, `--clear-after N`, `--json` | Print an entry, or copy its password to the clipboard; supports JSON output |
+| `list` | `--query`, `--tag`, `--category`, `--favorite`, `--json` | List matching entries with optional search and filtering |
+| `search` | `--query`, `--tag`, `--category`, `--favorite`, `--json` | Search entries by value and metadata |
+| `edit` | `name`, `--username`, `--notes`, `--password`, `--totp-secret`, `--tag`, `--remove-tag`, `--category`, `--favorite`, `--no-favorite`, `--custom-field` | Update an existing entry |
 | `delete` | `name` | Remove an entry |
 | `totp` | `name` | Print the current TOTP code + seconds remaining |
 | `generate` | `--length N`, `--no-symbols` | Print a standalone generated password |
@@ -115,7 +136,7 @@ tests/                      pytest suite
 ## Testing
 
 ```bash
-pip install -r requirements-dev.txt
+pip install -r requirements.txt
 pytest -q
 ```
 

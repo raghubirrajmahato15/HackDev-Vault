@@ -13,6 +13,7 @@ from hackdev_vault.vault import (
     init_vault,
     make_entry,
     save_vault_entries,
+    save_vault_file,
     unlock_vault,
     vault_path_for_profile,
 )
@@ -131,3 +132,34 @@ def test_import_overwrites_when_requested():
         merged, conflicts = import_vault(backup_path, "pw", existing, overwrite=True)
         assert conflicts == ["site1"]
         assert merged["site1"]["password"] == "new-value"
+
+
+def test_make_entry_supports_tags_category_and_custom_fields():
+    entry = make_entry(
+        username="alice",
+        password="s3cr3t",
+        tags=["work", "dev"],
+        category="infra",
+        favorite=True,
+        custom_fields={"url": "https://example.com"},
+    )
+    assert entry["tags"] == ["work", "dev"]
+    assert entry["category"] == "infra"
+    assert entry["favorite"] is True
+    assert entry["custom_fields"]["url"] == "https://example.com"
+
+
+def test_import_rejects_tampered_backup_checksum():
+    with tempfile.TemporaryDirectory() as d:
+        backup_path = Path(d) / "backup.enc"
+        payload = {
+            "version": 1,
+            "entries": {"site1": make_entry(username="alice", password="p1")},
+            "checksum": "bad-checksum",
+        }
+        from hackdev_vault.crypto import encrypt_blob
+
+        save_vault_file(backup_path, encrypt_blob(payload, "pw"))
+
+        with pytest.raises(VaultError):
+            import_vault(backup_path, "pw", {})

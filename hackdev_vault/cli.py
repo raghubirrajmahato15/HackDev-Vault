@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import json
 import logging
 import secrets
 import string
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from . import __version__
 from .clipboard import ClipboardError, copy_to_clipboard, schedule_clipboard_clear
@@ -62,6 +63,16 @@ def _resolve_vault_path(args: argparse.Namespace) -> Path:
     return vault_path_for_profile(args.profile)
 
 
+def _parse_custom_fields(values: list[str]) -> dict[str, str]:
+    custom_fields: dict[str, str] = {}
+    for item in values:
+        if "=" not in item:
+            raise ValueError("Custom fields must use the format name=value")
+        key, value = item.split("=", 1)
+        custom_fields[key] = value
+    return custom_fields
+
+
 def cmd_init(args: argparse.Namespace) -> int:
     vault_path = _resolve_vault_path(args)
     master_password = _prompt_new_master_password()
@@ -86,6 +97,8 @@ def cmd_add(args: argparse.Namespace) -> int:
     if args.generate:
         secret_value = generate_password(length=args.length, use_symbols=not args.no_symbols)
         LOGGER.info("Generated a new password for entry '%s'", args.name)
+    elif getattr(args, "password", None) is not None:
+        secret_value = args.password
     else:
         secret_value = getpass.getpass(f"Secret value for '{args.name}': ")
         if not secret_value:
@@ -96,8 +109,21 @@ def cmd_add(args: argparse.Namespace) -> int:
     if weak:
         LOGGER.warning("Password for '%s' looks weak (%s). Storing it anyway.", args.name, reason)
 
+    try:
+        custom_fields = _parse_custom_fields(getattr(args, "custom_field", []) or [])
+    except ValueError as exc:
+        LOGGER.error(str(exc))
+        return 1
+
     entries[args.name] = make_entry(
-        username=args.username, password=secret_value, notes=args.notes, totp_secret=args.totp_secret
+        username=args.username,
+        password=secret_value,
+        notes=args.notes,
+        totp_secret=args.totp_secret,
+        tags=getattr(args, "tag", []) or [],
+        category=getattr(args, "category", None),
+        favorite=getattr(args, "favorite", False),
+        custom_fields=custom_fields or None,
     )
 
     try:
@@ -137,15 +163,45 @@ def cmd_get(args: argparse.Namespace) -> int:
             LOGGER.error(str(exc))
         return 0
 
-    # Intentional direct print of the secret -- this is the tool's purpose.
+    if args.json:
+        print(json.dumps({args.name: entry}, indent=2, sort_keys=True))
+        return 0
+
     print(f"Name:     {args.name}")
     print(f"Username: {entry.get('username') or ''}")
     print(f"Password: {password}")
     print(f"Notes:    {entry.get('notes') or ''}")
     print(f"Created:  {entry.get('created') or ''}")
+    if entry.get("tags"):
+        print(f"Tags:     {', '.join(entry.get('tags', []))}")
+    if entry.get("category"):
+        print(f"Category: {entry.get('category')}")
+    if entry.get("favorite"):
+        print("Favorite: yes")
+    if entry.get("custom_fields"):
+        print(f"Custom:   {json.dumps(entry.get('custom_fields'))}")
     if entry.get("totp_secret"):
         print("TOTP:     (secret stored - run 'totp {}' for the current code)".format(args.name))
     return 0
+
+
+def _matches_entry(entry: dict[str, Any], query: str | None, tags: list[str] | None, category: str | None, favorite: bool | None) -> bool:
+    if query:
+        query_lower = query.lower()
+        haystack = " ".join(
+            filter(None, [entry.get("username") or "", entry.get("notes") or "", entry.get("category") or "", *entry.get("tags", [])])
+        ).lower()
+        if query_lower not in haystack:
+            return False
+    if tags:
+        entry_tags = {tag.lower() for tag in entry.get("tags", [])}
+        if not all(tag.lower() in entry_tags for tag in tags):
+            return False
+    if category is not None and entry.get("category") != category:
+        return False
+    if favorite is not None and bool(entry.get("favorite", False)) != favorite:
+        return False
+    return True
 
 
 def cmd_list(args: argparse.Namespace) -> int:
@@ -157,13 +213,47 @@ def cmd_list(args: argparse.Namespace) -> int:
         LOGGER.error(str(exc))
         return 1
 
-    if not entries:
+    filtered = {
+        name: entry
+        for name, entry in sorted(entries.items())
+        if _matches_entry(entry, args.query, getattr(args, "tag", None), getattr(args, "category", None), getattr(args, "favorite", None))
+    }
+
+    if not filtered:
         print("(vault is empty)")
         return 0
 
+    if args.json:
+        print(json.dumps(filtered, indent=2, sort_keys=True))
+        return 0
+
     print(f"{'NAME':<30} {'CREATED':<30}")
-    for name, entry in sorted(entries.items()):
+    for name, entry in sorted(filtered.items()):
         print(f"{name:<30} {entry.get('created', ''):<30}")
+    return 0
+
+
+def cmd_search(args: argparse.Namespace) -> int:
+    vault_path = _resolve_vault_path(args)
+    master_password = getpass.getpass("Master password: ")
+    try:
+        entries = unlock_vault(vault_path, master_password)
+    except (VaultNotFoundError, VaultDecryptionError, VaultError) as exc:
+        LOGGER.error(str(exc))
+        return 1
+
+    filtered = {
+        name: entry
+        for name, entry in sorted(entries.items())
+        if _matches_entry(entry, args.query, getattr(args, "tag", None), getattr(args, "category", None), getattr(args, "favorite", None))
+    }
+
+    if args.json:
+        print(json.dumps(filtered, indent=2, sort_keys=True))
+        return 0
+
+    for name in sorted(filtered):
+        print(name)
     return 0
 
 
@@ -188,6 +278,60 @@ def cmd_delete(args: argparse.Namespace) -> int:
         return 1
 
     LOGGER.info("Entry '%s' deleted.", args.name)
+    return 0
+
+
+def cmd_edit(args: argparse.Namespace) -> int:
+    vault_path = _resolve_vault_path(args)
+    master_password = getpass.getpass("Master password: ")
+    try:
+        entries = unlock_vault(vault_path, master_password)
+    except (VaultNotFoundError, VaultDecryptionError, VaultError) as exc:
+        LOGGER.error(str(exc))
+        return 1
+
+    entry = entries.get(args.name)
+    if entry is None:
+        LOGGER.error("No entry found named '%s'.", args.name)
+        return 1
+
+    if args.username is not None:
+        entry["username"] = args.username
+    if args.notes is not None:
+        entry["notes"] = args.notes
+    if args.password is not None:
+        entry["password"] = args.password
+    if args.totp_secret is not None:
+        entry["totp_secret"] = args.totp_secret
+    if getattr(args, "category", None) is not None:
+        entry["category"] = args.category
+    if getattr(args, "favorite", None) is not None:
+        entry["favorite"] = bool(args.favorite)
+    if getattr(args, "tag", None):
+        tags = list(entry.get("tags", []))
+        for tag in args.tag:
+            if tag not in tags:
+                tags.append(tag)
+        entry["tags"] = tags
+    if getattr(args, "remove_tag", None):
+        tags = [tag for tag in entry.get("tags", []) if tag not in args.remove_tag]
+        entry["tags"] = tags
+    if getattr(args, "custom_field", None):
+        try:
+            custom_fields = dict(entry.get("custom_fields") or {})
+            custom_fields.update(_parse_custom_fields(args.custom_field))
+            entry["custom_fields"] = custom_fields
+        except ValueError as exc:
+            LOGGER.error(str(exc))
+            return 1
+
+    try:
+        save_vault_entries(vault_path, entries, master_password)
+    except VaultError as exc:
+        LOGGER.error("Failed to save vault: %s", exc)
+        return 1
+
+    LOGGER.info("Entry '%s' updated.", args.name)
     return 0
 
 
@@ -296,20 +440,53 @@ def build_parser() -> argparse.ArgumentParser:
     p_add.add_argument("--generate", action="store_true")
     p_add.add_argument("--length", type=int, default=20)
     p_add.add_argument("--no-symbols", action="store_true")
+    p_add.add_argument("--password", default=None, help="Provide a password directly instead of prompting.")
+    p_add.add_argument("--tag", action="append", default=[], help="Add a tag to the entry. Repeat for multiple tags.")
+    p_add.add_argument("--category", default=None)
+    p_add.add_argument("--favorite", action="store_true", help="Mark the entry as a favorite.")
+    p_add.add_argument("--custom-field", action="append", default=[], help="Attach a custom field as name=value. Repeat as needed.")
     p_add.set_defaults(func=cmd_add)
 
     p_get = subparsers.add_parser("get", help="Retrieve an entry.")
     p_get.add_argument("name")
     p_get.add_argument("--copy", action="store_true", help="Copy the password to the clipboard instead of printing it.")
     p_get.add_argument("--clear-after", type=int, default=20, help="Seconds before the clipboard is cleared (0 to disable, default: 20).")
+    p_get.add_argument("--json", action="store_true", help="Print the entry as JSON.")
     p_get.set_defaults(func=cmd_get)
 
     p_list = subparsers.add_parser("list", help="List entry names.")
+    p_list.add_argument("--query", default=None)
+    p_list.add_argument("--tag", action="append", default=None)
+    p_list.add_argument("--category", default=None)
+    p_list.add_argument("--favorite", action="store_true")
+    p_list.add_argument("--json", action="store_true")
     p_list.set_defaults(func=cmd_list)
+
+    p_search = subparsers.add_parser("search", help="Search entries by value.")
+    p_search.add_argument("--query", default=None)
+    p_search.add_argument("--tag", action="append", default=None)
+    p_search.add_argument("--category", default=None)
+    p_search.add_argument("--favorite", action="store_true")
+    p_search.add_argument("--json", action="store_true")
+    p_search.set_defaults(func=cmd_search)
 
     p_delete = subparsers.add_parser("delete", help="Delete an entry.")
     p_delete.add_argument("name")
     p_delete.set_defaults(func=cmd_delete)
+
+    p_edit = subparsers.add_parser("edit", help="Edit an existing entry.")
+    p_edit.add_argument("name")
+    p_edit.add_argument("--username", default=None)
+    p_edit.add_argument("--notes", default=None)
+    p_edit.add_argument("--password", default=None)
+    p_edit.add_argument("--totp-secret", default=None)
+    p_edit.add_argument("--tag", action="append", default=[], help="Add a tag to the entry. Repeat for multiple tags.")
+    p_edit.add_argument("--remove-tag", action="append", default=[], help="Remove a tag from the entry. Repeat for multiple tags.")
+    p_edit.add_argument("--category", default=None)
+    p_edit.add_argument("--favorite", dest="favorite", action="store_true")
+    p_edit.add_argument("--no-favorite", dest="favorite", action="store_false")
+    p_edit.add_argument("--custom-field", action="append", default=[], help="Set or update a custom field as name=value. Repeat as needed.")
+    p_edit.set_defaults(func=cmd_edit)
 
     p_totp = subparsers.add_parser("totp", help="Show the current TOTP code for an entry.")
     p_totp.add_argument("name")
